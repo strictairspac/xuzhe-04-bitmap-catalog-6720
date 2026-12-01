@@ -18,6 +18,19 @@ class Action(StrEnum):
     NEW_INPUT = "input.created"
     QUEUE = "run.queued"
     COMPLETE = "run.finished"
+    SCAN_PACKAGE = "scan.package"
+    SCAN_FINISH = "scan.finished"
+    SCAN_SEAL = "scan.sealed"
+
+
+class ScanOutcome(StrEnum):
+    SUCCESS = "success"
+    FAILURE = "failure"
+
+
+class PackageStatus(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
 
 
 WRITERS = frozenset({Role.ADMIN, Role.OPERATOR})

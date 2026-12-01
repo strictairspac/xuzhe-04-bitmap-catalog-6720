@@ -3,6 +3,7 @@ import signal
 import threading
 
 from src.database import cache, worker_key
+from src.repositories.scans import reconcile_seals
 from src.services.execution import execute_next
 
 
@@ -35,6 +36,10 @@ def main():
             except Exception:
                 logger.exception("Retrying execution loop after service error")
                 active = False
+            try:
+                reconcile_seals()
+            except Exception:
+                logger.exception("Could not reconcile scan seals")
             if not active:
                 stopping.wait(0.35)
     finally:

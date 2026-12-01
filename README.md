@@ -10,12 +10,35 @@
 2. 复扫取样规则
 3. 压缩位图执行
 4. 扫描交接清单
+5. 扫描班回传与封单
 
 ## 核心机制
 
 为每个字段取值编码零起点交替游程，在压缩表示上执行 AND、OR 与差集。同一规则内的取值取并集，规则间取交集，排除规则在纳入规则以后执行。用独立逐记录条件判断核对结果，并同时报告稠密位图和游程估算字节数。
 
 采用内存中的确定性批次索引。MySQL 持久化业务输入与运行回执，游程字节数按 unsigned varint 计量。
+
+### 扫描班回传、封单与回执
+
+成功运行（`succeeded`）落定复扫清单后，扫描班按架回传每片成败：
+
+- **整包准入**：一个包裹只属于一个架号。包内混入错架片、清单外片，或同一片报出两种成败时，整包作废、零片入账；被拒的包同样留痕，便于追溯。
+- **幂等重试**：同 `package_id` 且内容相同的重试不会重复记片；同 `package_id` 换了内容会被判冲突（`409`）。
+- **按架并行**：入账只锁本架。一架的入账卡住不会挡住其他架。
+- **收工消息先到**：`finish` 先登记交班，随后继续接收缺片；清单每片都有结果时自动封单。
+- **封单与回传并发**：封单按序锁全部架，必然等齐在途入账后才读到稳定快照，因此回执一定收全封单前已入账的结果；封单后到达的包一律拒绝，回执保持冻结、原样返回。
+- **重启自愈**：封单条件完全由持久化状态重建。最后一包入账后即使服务重启，`GET .../receipt` 或后台补偿也会把单封好。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/runs/{id}/scan` | 回传进度：已收、缺失、是否收工/封单 |
+| GET | `/api/runs/{id}/scan/manifest` | 按目录顺序的复扫清单 |
+| GET | `/api/runs/{id}/scan/packages` | 包裹受理历史（含被拒原因） |
+| POST | `/api/runs/{id}/scan/packages` | 回传一个架的包裹 |
+| POST | `/api/runs/{id}/scan/finish` | 收工消息（可先于结果到达） |
+| GET | `/api/runs/{id}/scan/receipt` | 冻结回执；收齐即封，未收齐返回 `409` |
+
+回传请求示例：`{"package_id":"scan-001","rack":"东一架","films":[{"code":"JW-24-001","outcome":"success"},{"code":"JW-24-002","outcome":"failure"}]}`。`outcome` 接受 `success`/`failure`（亦可 `成功`/`失败`）。
 
 ## 启动
 
@@ -28,12 +51,16 @@ docker compose exec -T backend python -m scripts.seed_demo
 API 网关 `http://127.0.0.1:18473`。直接后端端口为 `19473`，数据库端口为 `17973`。
 查看 `/health`、`/api/profile` 和 `/openapi.json`。各端口默认仅监听本地回环地址。
 
+本地直接测试（无需容器）可用 `DATABASE_URL` 覆盖数据库位置；缺省按容器内 `db:3306` 组装。
+例如 `DATABASE_URL=postgresql+psycopg://postgres@/scenario?host=/tmp&port=55432`。
+`python -m pytest tests/` 运行单元测试。
+
 | 服务 | 职责 |
 |---|---|
 | gateway | NGINX API 反向代理 |
 | backend | Python 3.11、FastAPI、Pydantic、SQLAlchemy |
-| worker | SQL 持久队列、业务执行和运行证据 |
-| db | MySQL 8.0 / 输入、任务、证据和审计 |
+| worker | SQL 持久队列、业务执行、运行证据与封单补偿 |
+| db | MySQL 8.0 / 输入、任务、证据、回传、封单与审计 |
 | redis | Worker 心跳与依赖健康 |
 
 ## 演示权限
